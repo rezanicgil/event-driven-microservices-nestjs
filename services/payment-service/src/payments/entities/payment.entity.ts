@@ -18,7 +18,8 @@ export class Payment {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column()
+  /** One payment per order, also when two deliveries are handled at the same time. */
+  @Column({ unique: true })
   orderId: string;
 
   @Column({ type: 'decimal', precision: 10, scale: 2 })

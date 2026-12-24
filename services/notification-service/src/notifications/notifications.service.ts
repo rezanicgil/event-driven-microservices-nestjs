@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
 import { Notification, NotificationType, NotificationStatus } from './entities/notification.entity';
-import { RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
+import { EventMessage, RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
 import { MetricsService } from '../common/metrics/metrics.service';
 
 const ROUTING_KEYS = {
@@ -26,34 +26,15 @@ export class NotificationsService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    // Subscribe to all relevant events
-    await this.rabbitMQService.subscribe(
-      ROUTING_KEYS.PAYMENT_COMPLETED,
-      this.handlePaymentCompleted.bind(this),
-    );
-
-    await this.rabbitMQService.subscribe(
-      ROUTING_KEYS.PAYMENT_FAILED,
-      this.handlePaymentFailed.bind(this),
-    );
-
-    await this.rabbitMQService.subscribe(
-      ROUTING_KEYS.INVENTORY_RESERVED,
-      this.handleInventoryReserved.bind(this),
-    );
-
-    await this.rabbitMQService.subscribe(
-      ROUTING_KEYS.INVENTORY_OUT_OF_STOCK,
-      this.handleOutOfStock.bind(this),
-    );
-
-    this.logger.info('Notification service subscribed to events', {
-      context: 'NotificationsService',
-      events: Object.values(ROUTING_KEYS),
+    await this.rabbitMQService.subscribe('notification-service-queue', {
+      [ROUTING_KEYS.PAYMENT_COMPLETED]: (event) => this.handlePaymentCompleted(event),
+      [ROUTING_KEYS.PAYMENT_FAILED]: (event) => this.handlePaymentFailed(event),
+      [ROUTING_KEYS.INVENTORY_RESERVED]: (event) => this.handleInventoryReserved(event),
+      [ROUTING_KEYS.INVENTORY_OUT_OF_STOCK]: (event) => this.handleOutOfStock(event),
     });
   }
 
-  private async handlePaymentCompleted(event: any): Promise<void> {
+  private async handlePaymentCompleted(event: EventMessage): Promise<void> {
     this.logger.info('Processing PaymentCompleted event', {
       context: 'NotificationsService',
       orderId: event.payload.orderId,
@@ -63,6 +44,7 @@ export class NotificationsService implements OnModuleInit {
     this.metricsService.incrementEventsConsumed(ROUTING_KEYS.PAYMENT_COMPLETED);
 
     await this.sendNotification({
+      eventId: event.eventId,
       userId: 'user-from-order', // In real app, fetch from order
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
@@ -73,7 +55,7 @@ export class NotificationsService implements OnModuleInit {
     });
   }
 
-  private async handlePaymentFailed(event: any): Promise<void> {
+  private async handlePaymentFailed(event: EventMessage): Promise<void> {
     this.logger.info('Processing PaymentFailed event', {
       context: 'NotificationsService',
       orderId: event.payload.orderId,
@@ -83,6 +65,7 @@ export class NotificationsService implements OnModuleInit {
     this.metricsService.incrementEventsConsumed(ROUTING_KEYS.PAYMENT_FAILED);
 
     await this.sendNotification({
+      eventId: event.eventId,
       userId: 'user-from-order',
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
@@ -93,7 +76,7 @@ export class NotificationsService implements OnModuleInit {
     });
   }
 
-  private async handleInventoryReserved(event: any): Promise<void> {
+  private async handleInventoryReserved(event: EventMessage): Promise<void> {
     this.logger.info('Processing InventoryReserved event', {
       context: 'NotificationsService',
       orderId: event.payload.orderId,
@@ -103,6 +86,7 @@ export class NotificationsService implements OnModuleInit {
     this.metricsService.incrementEventsConsumed(ROUTING_KEYS.INVENTORY_RESERVED);
 
     await this.sendNotification({
+      eventId: event.eventId,
       userId: 'user-from-order',
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
@@ -113,7 +97,7 @@ export class NotificationsService implements OnModuleInit {
     });
   }
 
-  private async handleOutOfStock(event: any): Promise<void> {
+  private async handleOutOfStock(event: EventMessage): Promise<void> {
     this.logger.info('Processing OutOfStock event', {
       context: 'NotificationsService',
       orderId: event.payload.orderId,
@@ -123,6 +107,7 @@ export class NotificationsService implements OnModuleInit {
     this.metricsService.incrementEventsConsumed(ROUTING_KEYS.INVENTORY_OUT_OF_STOCK);
 
     await this.sendNotification({
+      eventId: event.eventId,
       userId: 'user-from-order',
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
@@ -134,6 +119,7 @@ export class NotificationsService implements OnModuleInit {
   }
 
   private async sendNotification(data: {
+    eventId: string;
     userId: string;
     orderId?: string;
     type: NotificationType;
@@ -141,36 +127,24 @@ export class NotificationsService implements OnModuleInit {
     content: string;
     correlationId: string;
     triggeredByEvent: string;
-  }): Promise<Notification> {
-    const notification = this.notificationRepository.create({
-      ...data,
-      status: NotificationStatus.PENDING,
-    });
+  }): Promise<void> {
+    const inserted = await this.notificationRepository
+      .createQueryBuilder()
+      .insert()
+      .values({ ...data, status: NotificationStatus.SENT })
+      .orIgnore()
+      .returning('id')
+      .execute();
+    if (inserted.raw.length === 0) return;
 
-    await this.notificationRepository.save(notification);
-
-    // Mock sending notification (in real app, integrate with email/SMS provider)
-    this.logger.info('Sending notification (MOCK)', {
+    // Simulated. A real email or SMS provider would need the event ID as its idempotency key.
+    this.metricsService.incrementNotificationsSent(data.type, data.template);
+    this.logger.info('Notification sent (simulated)', {
       context: 'NotificationsService',
-      notificationId: notification.id,
-      type: notification.type,
-      template: notification.template,
-      content: notification.content,
-    });
-
-    // Simulate successful send
-    notification.status = NotificationStatus.SENT;
-    await this.notificationRepository.save(notification);
-
-    this.metricsService.incrementNotificationsSent(notification.type, notification.template);
-
-    this.logger.info('Notification sent successfully', {
-      context: 'NotificationsService',
-      notificationId: notification.id,
+      notificationId: inserted.raw[0].id,
+      template: data.template,
       correlationId: data.correlationId,
     });
-
-    return notification;
   }
 
   async findAll(): Promise<Notification[]> {

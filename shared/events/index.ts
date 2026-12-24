@@ -30,6 +30,7 @@ export interface OrderItem {
 }
 
 export interface OrderCreatedEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.ORDER_CREATED;
   timestamp: string;
   correlationId: string;
@@ -43,6 +44,7 @@ export interface OrderCreatedEvent {
 }
 
 export interface OrderUpdatedEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.ORDER_UPDATED;
   timestamp: string;
   correlationId: string;
@@ -54,6 +56,7 @@ export interface OrderUpdatedEvent {
 }
 
 export interface OrderCancelledEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.ORDER_CANCELLED;
   timestamp: string;
   correlationId: string;
@@ -64,6 +67,7 @@ export interface OrderCancelledEvent {
 }
 
 export interface PaymentCompletedEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.PAYMENT_COMPLETED;
   timestamp: string;
   correlationId: string;
@@ -77,6 +81,7 @@ export interface PaymentCompletedEvent {
 }
 
 export interface PaymentFailedEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.PAYMENT_FAILED;
   timestamp: string;
   correlationId: string;
@@ -88,6 +93,7 @@ export interface PaymentFailedEvent {
 }
 
 export interface InventoryReservedEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.INVENTORY_RESERVED;
   timestamp: string;
   correlationId: string;
@@ -102,6 +108,7 @@ export interface InventoryReservedEvent {
 }
 
 export interface InventoryOutOfStockEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.INVENTORY_OUT_OF_STOCK;
   timestamp: string;
   correlationId: string;
@@ -114,6 +121,7 @@ export interface InventoryOutOfStockEvent {
 }
 
 export interface NotificationSentEvent {
+  eventId: string;
   eventType: typeof ROUTING_KEYS.NOTIFICATION_SENT;
   timestamp: string;
   correlationId: string;
