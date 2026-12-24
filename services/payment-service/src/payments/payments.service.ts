@@ -42,7 +42,7 @@ export class PaymentsService implements OnModuleInit {
     this.metricsService.incrementEventsConsumed(ROUTING_KEYS.ORDER_CREATED);
     try {
       const payment = await this.payOnce(event);
-      await this.publishOutcome(payment);
+      await this.publishOutcome(payment, event.payload.userId);
 
       this.logger.info('Payment handled', {
         context: 'PaymentsService',
@@ -86,7 +86,7 @@ export class PaymentsService implements OnModuleInit {
    * order.created is acknowledged only after this has been confirmed. If the service stops in
    * between, the repeated order.created publishes the same outcome with the same event ID.
    */
-  private async publishOutcome(payment: Payment): Promise<void> {
+  private async publishOutcome(payment: Payment, userId: string): Promise<void> {
     // A refunded payment did complete, so a repeated order.created still gets the first answer.
     const completed = payment.status !== PaymentStatus.FAILED;
     const eventType = completed ? ROUTING_KEYS.PAYMENT_COMPLETED : ROUTING_KEYS.PAYMENT_FAILED;
@@ -99,12 +99,13 @@ export class PaymentsService implements OnModuleInit {
       payload: completed
         ? {
             orderId: payment.orderId,
+            userId,
             paymentId: payment.id,
             amount: payment.amount,
             currency: payment.currency,
             method: payment.method,
           }
-        : { orderId: payment.orderId, reason: payment.errorMessage, errorCode: 'PAYMENT_DECLINED' },
+        : { orderId: payment.orderId, userId, reason: payment.errorMessage, errorCode: 'PAYMENT_DECLINED' },
     });
     this.metricsService.incrementEventsPublished(eventType);
   }
