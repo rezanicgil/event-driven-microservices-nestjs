@@ -61,7 +61,7 @@ Payment and stock work on the same order at the same time. Each one announces it
 - A request without an `Idempotency-Key` that is sent twice places two orders.
 - If an answer ends up in `dead-letter-queue`, its order stays `PENDING` until the message is moved back. There is no timeout.
 - A customer is told about the payment and the stock, but gets no separate message about a refund.
-- The order API trusts the prices in the request.
+- The order API trusts the prices and the product names in the request. Stock is found by `productId` alone.
 - TypeORM creates the tables at startup. A production system would use migrations.
 - I have not measured throughput.
 

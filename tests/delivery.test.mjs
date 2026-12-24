@@ -47,9 +47,12 @@ async function until(what, read, { timeout = 60_000 } = {}) {
   throw new Error(`Timed out waiting for ${what}`, { cause: last instanceof Error ? last : undefined });
 }
 
+// The products that the stock service creates on its first start.
+const SKUS = { Laptop: 'PROD-001', Keyboard: 'PROD-002', Mouse: 'PROD-003', Monitor: 'PROD-004', Headphones: 'PROD-005' };
+
 const orderFor = (productName, quantity = 1, price = 10) => ({
   userId: 'delivery-test',
-  items: [{ productId: productName, productName, quantity, price }],
+  items: [{ productId: SKUS[productName] ?? 'PROD-000', productName, quantity, price }],
 });
 
 const placeOrder = (productName, quantity, headers) =>
@@ -125,6 +128,25 @@ test('an order gets one payment, one reservation and two notifications', async (
   const order = await placeOrder('Laptop');
   assert.deepEqual(await finished(order.id), { payments: 1, reservations: 1, notifications: 2 });
   await closed(order.id, 'COMPLETED');
+
+  const notifications = await request(`${NOTIFICATIONS}/order/${order.id}`);
+  assert.deepEqual(notifications.map(({ userId }) => userId), ['delivery-test', 'delivery-test']);
+});
+
+test('the product ID decides what is reserved, not the name', async () => {
+  const laptop = await product('Laptop');
+  const headphones = await product('Headphones');
+
+  // Each order has the ID of one product and the name of the other.
+  for (const [wanted, other] of [[laptop, headphones], [headphones, laptop]]) {
+    const order = await request(ORDERS, {
+      userId: 'delivery-test',
+      items: [{ productId: wanted.sku, productName: other.name, quantity: 1, price: 10 }],
+    });
+    await finished(order.id);
+    const reservations = await request(`${INVENTORY}/reservations/order/${order.id}`);
+    assert.deepEqual(reservations.map(({ productId }) => productId), [wanted.id]);
+  }
 });
 
 test('a declined payment cancels the order and gives the stock back', async () => {

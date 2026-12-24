@@ -95,7 +95,7 @@ export class InventoryService implements OnModuleInit {
 
   /** Stock, reservations and the outcome are saved in one transaction, once per order. */
   private decideOnce(event: EventMessage): Promise<EventMessage> {
-    const { orderId, items } = event.payload;
+    const { orderId, userId, items } = event.payload;
 
     return this.dataSource.transaction(async (tx) => {
       // A second delivery waits here for the first one, inserts nothing and reads its outcome.
@@ -116,7 +116,7 @@ export class InventoryService implements OnModuleInit {
         eventType,
         timestamp: new Date().toISOString(),
         correlationId: event.correlationId,
-        payload: { orderId, ...details },
+        payload: { orderId, userId, ...details },
       });
 
       let outcome: EventMessage;
@@ -143,9 +143,7 @@ export class InventoryService implements OnModuleInit {
   ): Promise<Reservation[]> {
     const lines: { product: Product; quantity: number }[] = [];
     for (const item of items) {
-      const product = await tx.findOne(Product, {
-        where: [{ name: item.productName }, { sku: item.productId }],
-      });
+      const product = await tx.findOneBy(Product, { sku: item.productId });
       if (!product) {
         throw new OutOfStockError({
           productId: item.productId,

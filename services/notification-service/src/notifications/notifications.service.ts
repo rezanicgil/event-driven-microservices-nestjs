@@ -44,7 +44,7 @@ export class NotificationsService implements OnModuleInit {
 
     await this.sendNotification({
       eventId: event.eventId,
-      userId: 'user-from-order', // In real app, fetch from order
+      userId: event.payload.userId,
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
       template: 'payment_success',
@@ -65,7 +65,7 @@ export class NotificationsService implements OnModuleInit {
 
     await this.sendNotification({
       eventId: event.eventId,
-      userId: 'user-from-order',
+      userId: event.payload.userId,
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
       template: 'payment_failed',
@@ -86,7 +86,7 @@ export class NotificationsService implements OnModuleInit {
 
     await this.sendNotification({
       eventId: event.eventId,
-      userId: 'user-from-order',
+      userId: event.payload.userId,
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
       template: 'inventory_reserved',
@@ -107,7 +107,7 @@ export class NotificationsService implements OnModuleInit {
 
     await this.sendNotification({
       eventId: event.eventId,
-      userId: 'user-from-order',
+      userId: event.payload.userId,
       orderId: event.payload.orderId,
       type: NotificationType.EMAIL,
       template: 'out_of_stock',
