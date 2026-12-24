@@ -4,7 +4,7 @@
 
 From this directory, run `npm ci` and `npm test` with Node.js 22. The workflow runs the same tests on relevant pushes and pull requests.
 
-An order can reach PostgreSQL while the payment service never hears about it. In the [NestJS reference project](https://github.com/rezanicgil/event-driven-microservices-nestjs), the order handler saves the purchase and then publishes to RabbitMQ. If the process stops between those operations, the broker has nothing to deliver.
+An order can reach PostgreSQL while the payment service never hears about it. If the order handler saves the purchase and then publishes to RabbitMQ, the process can stop between those operations, and the broker has nothing to deliver. The [four services in this repository](https://github.com/rezanicgil/event-driven-microservices-nestjs) had this problem until they adopted the same idea.
 
 ## Test the first failure
 

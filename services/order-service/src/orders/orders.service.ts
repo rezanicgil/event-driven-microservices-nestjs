@@ -1,14 +1,14 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
 import { v4 as uuidv4 } from 'uuid';
 import { Order, OrderStatus } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { CreateOrderDto } from './dto/create-order.dto';
-import { RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
-import { MetricsService } from '../common/metrics/metrics.service';
+import { OutboxEvent } from './entities/outbox-event.entity';
+import { EventMessage } from '../common/rabbitmq/rabbitmq.service';
 
 const ROUTING_KEY_ORDER_CREATED = 'order.created';
 
@@ -21,8 +21,7 @@ export class OrdersService {
     private readonly orderItemRepository: Repository<OrderItem>,
     @Inject(WINSTON_MODULE_PROVIDER)
     private readonly logger: Logger,
-    private readonly rabbitMQService: RabbitMQService,
-    private readonly metricsService: MetricsService,
+    private readonly dataSource: DataSource,
   ) {}
 
   async create(createOrderDto: CreateOrderDto): Promise<Order> {
@@ -54,31 +53,33 @@ export class OrdersService {
       ),
     });
 
-    const savedOrder = await this.orderRepository.save(order);
+    // Both rows are saved or neither is. OutboxRelay sends the event afterwards, so an order
+    // is accepted even while RabbitMQ is down.
+    const savedOrder = await this.dataSource.transaction(async (tx) => {
+      const saved = await tx.save(order);
+      const message: EventMessage = {
+        eventId: uuidv4(),
+        eventType: ROUTING_KEY_ORDER_CREATED,
+        timestamp: new Date().toISOString(),
+        correlationId,
+        payload: {
+          orderId: saved.id,
+          userId: saved.userId,
+          items: saved.items.map((item) => ({
+            productId: item.productId,
+            productName: item.productName,
+            quantity: item.quantity,
+            price: item.price,
+          })),
+          totalAmount: saved.totalAmount,
+          currency: saved.currency,
+        },
+      };
+      await tx.insert(OutboxEvent, { id: message.eventId, message });
+      return saved;
+    });
 
-    // Publish OrderCreated event
-    const event = {
-      eventType: ROUTING_KEY_ORDER_CREATED,
-      timestamp: new Date().toISOString(),
-      correlationId,
-      payload: {
-        orderId: savedOrder.id,
-        userId: savedOrder.userId,
-        items: savedOrder.items.map((item) => ({
-          productId: item.productId,
-          productName: item.productName,
-          quantity: item.quantity,
-          price: item.price,
-        })),
-        totalAmount: savedOrder.totalAmount,
-        currency: savedOrder.currency,
-      },
-    };
-
-    await this.rabbitMQService.publish(ROUTING_KEY_ORDER_CREATED, event);
-    this.metricsService.incrementEventsPublished(ROUTING_KEY_ORDER_CREATED);
-
-    this.logger.info('Order created and event published', {
+    this.logger.info('Order created', {
       context: 'OrdersService',
       orderId: savedOrder.id,
       correlationId,

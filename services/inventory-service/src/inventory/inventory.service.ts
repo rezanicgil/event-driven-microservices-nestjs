@@ -1,11 +1,13 @@
 import { Injectable, OnModuleInit, Inject } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
+import { randomUUID } from 'node:crypto';
 import { Product } from './entities/product.entity';
 import { Reservation, ReservationStatus } from './entities/reservation.entity';
-import { RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
+import { StockDecision } from './entities/stock-decision.entity';
+import { EventMessage, RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
 import { MetricsService } from '../common/metrics/metrics.service';
 
 const ROUTING_KEYS = {
@@ -13,6 +15,18 @@ const ROUTING_KEYS = {
   INVENTORY_RESERVED: 'inventory.reserved',
   INVENTORY_OUT_OF_STOCK: 'inventory.out_of_stock',
 };
+
+interface OrderedItem {
+  productId: string;
+  productName: string;
+  quantity: number;
+}
+
+class OutOfStockError extends Error {
+  constructor(readonly details: Record<string, unknown>) {
+    super('Out of stock');
+  }
+}
 
 @Injectable()
 export class InventoryService implements OnModuleInit {
@@ -23,6 +37,7 @@ export class InventoryService implements OnModuleInit {
     private readonly reservationRepository: Repository<Reservation>,
     @Inject(WINSTON_MODULE_PROVIDER)
     private readonly logger: Logger,
+    private readonly dataSource: DataSource,
     private readonly rabbitMQService: RabbitMQService,
     private readonly metricsService: MetricsService,
   ) {}
@@ -31,13 +46,8 @@ export class InventoryService implements OnModuleInit {
     // Seed some products for testing
     await this.seedProducts();
 
-    await this.rabbitMQService.subscribe(
-      ROUTING_KEYS.ORDER_CREATED,
-      this.handleOrderCreated.bind(this),
-    );
-
-    this.logger.info('Inventory service subscribed to order.created events', {
-      context: 'InventoryService',
+    await this.rabbitMQService.subscribe('inventory-service-queue', {
+      [ROUTING_KEYS.ORDER_CREATED]: (event) => this.handleOrderCreated(event),
     });
   }
 
@@ -60,138 +70,123 @@ export class InventoryService implements OnModuleInit {
     this.logger.info('Seeded initial products', { context: 'InventoryService' });
   }
 
-  private async handleOrderCreated(event: any): Promise<void> {
+  private async handleOrderCreated(event: EventMessage): Promise<void> {
     const startTime = Date.now();
-
-    this.logger.info('Processing OrderCreated event for inventory', {
-      context: 'InventoryService',
-      orderId: event.payload.orderId,
-      correlationId: event.correlationId,
-    });
-
     this.metricsService.incrementEventsConsumed(ROUTING_KEYS.ORDER_CREATED);
-
     try {
-      const reservations: Reservation[] = [];
-      let outOfStockItem: any = null;
+      const outcome = await this.decideOnce(event);
+      // order.created is acknowledged only after this has been confirmed. If the service stops in
+      // between, the repeated order.created publishes the stored outcome again.
+      await this.rabbitMQService.publish(outcome);
+      this.metricsService.incrementEventsPublished(outcome.eventType);
 
-      // Check and reserve stock for each item
-      for (const item of event.payload.items) {
-        // First try to find by productName (for demo), then by UUID if valid
-        let product = await this.productRepository.findOne({
-          where: { name: item.productName },
-        });
-
-        // If not found by name, try by SKU
-        if (!product) {
-          product = await this.productRepository.findOne({
-            where: { sku: item.productId },
-          });
-        }
-
-        if (!product) {
-          this.logger.warn('Product not found', {
-            context: 'InventoryService',
-            productId: item.productId,
-            productName: item.productName,
-          });
-          continue;
-        }
-
-        const available = product.quantity - product.reservedQuantity;
-        if (available < item.quantity) {
-          outOfStockItem = {
-            productId: product.id,
-            requestedQuantity: item.quantity,
-            availableQuantity: available,
-          };
-          break;
-        }
-
-        product.reservedQuantity += item.quantity;
-        await this.productRepository.save(product);
-
-        const reservation = this.reservationRepository.create({
-          orderId: event.payload.orderId,
-          productId: product.id,
-          quantity: item.quantity,
-          status: ReservationStatus.ACTIVE,
-          correlationId: event.correlationId,
-        });
-        reservations.push(await this.reservationRepository.save(reservation));
-      }
-
-      if (outOfStockItem) {
-        // Rollback reservations
-        for (const reservation of reservations) {
-          const product = await this.productRepository.findOne({
-            where: { id: reservation.productId },
-          });
-          if (product) {
-            product.reservedQuantity -= reservation.quantity;
-            await this.productRepository.save(product);
-          }
-          reservation.status = ReservationStatus.CANCELLED;
-          await this.reservationRepository.save(reservation);
-        }
-
-        // Publish OutOfStock event
-        const outOfStockEvent = {
-          eventType: ROUTING_KEYS.INVENTORY_OUT_OF_STOCK,
-          timestamp: new Date().toISOString(),
-          correlationId: event.correlationId,
-          payload: {
-            orderId: event.payload.orderId,
-            ...outOfStockItem,
-          },
-        };
-
-        await this.rabbitMQService.publish(ROUTING_KEYS.INVENTORY_OUT_OF_STOCK, outOfStockEvent);
-        this.metricsService.incrementEventsPublished(ROUTING_KEYS.INVENTORY_OUT_OF_STOCK);
-
-        this.logger.warn('Inventory reservation failed - out of stock', {
-          context: 'InventoryService',
-          orderId: event.payload.orderId,
-          correlationId: event.correlationId,
-        });
-      } else {
-        // Publish InventoryReserved event
-        const reservedEvent = {
-          eventType: ROUTING_KEYS.INVENTORY_RESERVED,
-          timestamp: new Date().toISOString(),
-          correlationId: event.correlationId,
-          payload: {
-            orderId: event.payload.orderId,
-            reservationId: reservations[0]?.id || 'batch',
-            items: reservations.map((r) => ({
-              productId: r.productId,
-              quantity: r.quantity,
-            })),
-          },
-        };
-
-        await this.rabbitMQService.publish(ROUTING_KEYS.INVENTORY_RESERVED, reservedEvent);
-        this.metricsService.incrementEventsPublished(ROUTING_KEYS.INVENTORY_RESERVED);
-
-        this.logger.info('Inventory reserved successfully', {
-          context: 'InventoryService',
-          orderId: event.payload.orderId,
-          reservationCount: reservations.length,
-          correlationId: event.correlationId,
-        });
-      }
-    } catch (error) {
-      this.logger.error('Error processing inventory reservation', {
+      this.logger.info('Stock decided', {
         context: 'InventoryService',
         orderId: event.payload.orderId,
+        outcome: outcome.eventType,
         correlationId: event.correlationId,
-        error: error.message,
       });
-      throw error;
     } finally {
       const duration = (Date.now() - startTime) / 1000;
       this.metricsService.observeEventProcessing(ROUTING_KEYS.ORDER_CREATED, duration);
     }
+  }
+
+  /** Stock, reservations and the outcome are saved in one transaction, once per order. */
+  private decideOnce(event: EventMessage): Promise<EventMessage> {
+    const { orderId, items } = event.payload;
+
+    return this.dataSource.transaction(async (tx) => {
+      // A second delivery waits here for the first one, inserts nothing and reads its outcome.
+      const claim = await tx
+        .createQueryBuilder()
+        .insert()
+        .into(StockDecision)
+        .values({ orderId })
+        .orIgnore()
+        .returning('"orderId"')
+        .execute();
+      if (claim.raw.length === 0) {
+        return (await tx.findOneByOrFail(StockDecision, { orderId })).outcome;
+      }
+
+      const answer = (eventType: string, details: Record<string, unknown>): EventMessage => ({
+        eventId: randomUUID(),
+        eventType,
+        timestamp: new Date().toISOString(),
+        correlationId: event.correlationId,
+        payload: { orderId, ...details },
+      });
+
+      let outcome: EventMessage;
+      try {
+        // A nested transaction is a savepoint. Running out of stock undoes every item of the order.
+        const reservations = await tx.transaction((inner) => this.reserve(inner, event, items));
+        outcome = answer(ROUTING_KEYS.INVENTORY_RESERVED, {
+          reservationId: reservations[0]?.id,
+          items: reservations.map(({ productId, quantity }) => ({ productId, quantity })),
+        });
+      } catch (error) {
+        if (!(error instanceof OutOfStockError)) throw error;
+        outcome = answer(ROUTING_KEYS.INVENTORY_OUT_OF_STOCK, error.details);
+      }
+      await tx.update(StockDecision, orderId, { outcome });
+      return outcome;
+    });
+  }
+
+  private async reserve(
+    tx: EntityManager,
+    event: EventMessage,
+    items: OrderedItem[],
+  ): Promise<Reservation[]> {
+    const lines = [];
+    for (const item of items) {
+      const product = await tx.findOne(Product, {
+        where: [{ name: item.productName }, { sku: item.productId }],
+      });
+      if (!product) {
+        throw new OutOfStockError({
+          productId: item.productId,
+          requestedQuantity: item.quantity,
+          availableQuantity: 0,
+        });
+      }
+      lines.push({ product, quantity: item.quantity });
+    }
+    // Two orders with the same products take their row locks in the same order, so they cannot deadlock.
+    lines.sort((a, b) => a.product.id.localeCompare(b.product.id));
+
+    const reservations: Reservation[] = [];
+    for (const { product, quantity } of lines) {
+      // The check and the change are one statement, so two orders cannot both take the last unit.
+      const update = await tx
+        .createQueryBuilder()
+        .update(Product)
+        .set({ reservedQuantity: () => '"reservedQuantity" + :quantity' })
+        .where('id = :id AND quantity - "reservedQuantity" >= :quantity', { id: product.id, quantity })
+        .execute();
+      if (!update.affected) {
+        const current = await tx.findOneByOrFail(Product, { id: product.id });
+        throw new OutOfStockError({
+          productId: product.id,
+          requestedQuantity: quantity,
+          availableQuantity: current.availableQuantity,
+        });
+      }
+      reservations.push(
+        await tx.save(
+          tx.create(Reservation, {
+            orderId: event.payload.orderId,
+            productId: product.id,
+            quantity,
+            status: ReservationStatus.ACTIVE,
+            correlationId: event.correlationId,
+          }),
+        ),
+      );
+    }
+    return reservations;
   }
 
   async findAllProducts(): Promise<Product[]> {

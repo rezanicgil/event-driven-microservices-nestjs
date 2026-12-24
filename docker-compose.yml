@@ -14,8 +14,8 @@ services:
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
-      test: rabbitmq-diagnostics -q ping
-      interval: 30s
+      test: rabbitmq-diagnostics -q check_port_connectivity
+      interval: 10s
       timeout: 10s
       retries: 5
     networks:

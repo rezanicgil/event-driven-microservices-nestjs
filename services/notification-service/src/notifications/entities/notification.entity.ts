@@ -22,6 +22,10 @@ export class Notification {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  /** The event that caused this notification. A repeated event cannot add a second one. */
+  @Column('uuid', { unique: true })
+  eventId: string;
+
   @Column()
   userId: string;
 

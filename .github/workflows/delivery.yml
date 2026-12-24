@@ -1,0 +1,26 @@
+name: Delivery tests
+
+on:
+  push:
+    branches: [main]
+    paths: ['services/**', 'tests/**', 'docker-compose.yml', '.github/workflows/delivery.yml']
+  pull_request:
+    paths: ['services/**', 'tests/**', 'docker-compose.yml', '.github/workflows/delivery.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: docker compose up -d --build order-service payment-service inventory-service notification-service
+      - run: node --test tests/delivery.test.mjs
+      - if: failure()
+        run: docker compose logs --no-color --tail 80 order-service payment-service inventory-service notification-service
