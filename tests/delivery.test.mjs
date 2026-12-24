@@ -47,9 +47,9 @@ async function until(what, read, { timeout = 60_000 } = {}) {
   throw new Error(`Timed out waiting for ${what}`, { cause: last instanceof Error ? last : undefined });
 }
 
-const orderFor = (productName, quantity = 1) => ({
+const orderFor = (productName, quantity = 1, price = 10) => ({
   userId: 'delivery-test',
-  items: [{ productId: productName, productName, quantity, price: 10 }],
+  items: [{ productId: productName, productName, quantity, price }],
 });
 
 const placeOrder = (productName, quantity, headers) =>
@@ -57,7 +57,7 @@ const placeOrder = (productName, quantity, headers) =>
 
 const deliver = (payload, properties) =>
   broker(`/exchanges/%2F/${EXCHANGE}/publish`, {
-    routing_key: 'order.created',
+    routing_key: JSON.parse(payload).eventType,
     payload,
     payload_encoding: 'string',
     properties,
@@ -87,6 +87,26 @@ const finished = orderId =>
     return result.notifications >= 2 && result;
   });
 
+/** The order service decides once it has heard from both payment and stock. */
+const closed = (orderId, status) =>
+  until(`order ${orderId} to be ${status}`, async () => (await request(`${ORDERS}/${orderId}`)).status === status);
+
+const paymentIs = (orderId, status) =>
+  until(`the payment of ${orderId} to be ${status}`, async () =>
+    (await request(`${PAYMENTS}/order/${orderId}`)).status === status);
+
+/** The simulated card has a limit of 5,000, so this order is always declined. */
+const placeDeclinedOrder = productName => request(ORDERS, orderFor(productName, 2, 3_000));
+
+const copyOf = (eventType, orderId) =>
+  until(`the copy of ${eventType}`, async () => {
+    const messages = await broker(`/queues/%2F/${COPY}/get`, { count: 100, ackmode: 'ack_requeue_false', encoding: 'auto' });
+    return messages.find(({ payload }) => {
+      const event = JSON.parse(payload);
+      return event.eventType === eventType && event.payload.orderId === orderId;
+    });
+  });
+
 const product = async name => (await request(`${INVENTORY}/products`)).find(item => item.name === name);
 
 before(async () => {
@@ -96,12 +116,50 @@ before(async () => {
   });
   // A second queue keeps a copy of every order event, so a test can deliver one again.
   await broker(`/queues/%2F/${COPY}`, { durable: true }, 'PUT');
-  await broker(`/bindings/%2F/e/${EXCHANGE}/q/${COPY}`, { routing_key: 'order.created' });
+  for (const routing_key of ['order.created', 'order.cancelled']) {
+    await broker(`/bindings/%2F/e/${EXCHANGE}/q/${COPY}`, { routing_key });
+  }
 });
 
 test('an order gets one payment, one reservation and two notifications', async () => {
   const order = await placeOrder('Laptop');
   assert.deepEqual(await finished(order.id), { payments: 1, reservations: 1, notifications: 2 });
+  await closed(order.id, 'COMPLETED');
+});
+
+test('a declined payment cancels the order and gives the stock back', async () => {
+  const before = await product('Keyboard');
+  const order = await placeDeclinedOrder('Keyboard');
+
+  await paymentIs(order.id, 'FAILED');
+  await closed(order.id, 'CANCELLED');
+  await until('the stock to come back', async () => {
+    const [reservation] = await request(`${INVENTORY}/reservations/order/${order.id}`);
+    return reservation?.status === 'CANCELLED';
+  });
+  assert.equal((await product('Keyboard')).reservedQuantity, before.reservedQuantity);
+});
+
+test('an order without stock is cancelled and its payment is refunded', async () => {
+  const order = await placeOrder('A product nobody sells');
+  await closed(order.id, 'CANCELLED');
+  await paymentIs(order.id, 'REFUNDED');
+  assert.deepEqual(await request(`${INVENTORY}/reservations/order/${order.id}`), []);
+});
+
+test('a cancellation delivered six times gives the stock back once', async () => {
+  // Another open order keeps stock reserved, so giving it back twice would show.
+  await finished((await placeOrder('Headphones', 4)).id);
+  const before = await product('Headphones');
+  const order = await placeDeclinedOrder('Headphones');
+  await closed(order.id, 'CANCELLED');
+
+  const event = await copyOf('order.cancelled', order.id);
+  await Promise.all(Array.from({ length: 5 }, () => deliver(event.payload, event.properties)));
+  await finished((await placeOrder('Mouse')).id);
+  await sleep(1_000);
+
+  assert.equal((await product('Headphones')).reservedQuantity, before.reservedQuantity);
 });
 
 test('an event delivered six times is processed once', async () => {
@@ -109,10 +167,7 @@ test('an event delivered six times is processed once', async () => {
   const order = await placeOrder('Keyboard', 3);
   await finished(order.id);
 
-  const event = await until('the copy of the event', async () => {
-    const messages = await broker(`/queues/%2F/${COPY}/get`, { count: 100, ackmode: 'ack_requeue_false', encoding: 'auto' });
-    return messages.find(message => JSON.parse(message.payload).payload.orderId === order.id);
-  });
+  const event = await copyOf('order.created', order.id);
   await Promise.all(Array.from({ length: 5 }, () => deliver(event.payload, event.properties)));
 
   // An order placed after the duplicates shows when the queues have moved past them.
@@ -176,6 +231,7 @@ test('services killed in the middle of the work finish every order once', async 
   for (const result of await Promise.all(orders.map(order => finished(order.id)))) {
     assert.deepEqual(result, { payments: 1, reservations: 1, notifications: 2 });
   }
+  await Promise.all(orders.map(order => closed(order.id, 'COMPLETED')));
   assert.equal((await product('Mouse')).reservedQuantity, before.reservedQuantity + orders.length);
 });
 
