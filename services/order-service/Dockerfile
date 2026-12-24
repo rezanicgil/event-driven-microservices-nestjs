@@ -8,8 +8,6 @@ COPY ./services/order-service/package*.json ./
 # Install dependencies
 RUN npm install
 
-# Copy shared events first
-COPY ./shared ./shared
 
 # Copy source code
 COPY ./services/order-service/. .

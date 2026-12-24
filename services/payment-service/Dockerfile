@@ -6,7 +6,6 @@ COPY ./services/payment-service/package*.json ./
 
 RUN npm install
 
-COPY ./shared ./shared
 
 COPY ./services/payment-service/. .
 

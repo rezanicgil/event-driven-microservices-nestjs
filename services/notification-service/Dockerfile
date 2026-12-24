@@ -6,7 +6,6 @@ COPY ./services/notification-service/package*.json ./
 
 RUN npm install
 
-COPY ./shared ./shared
 
 COPY ./services/notification-service/. .
 
