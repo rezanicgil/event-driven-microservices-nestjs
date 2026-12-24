@@ -12,6 +12,7 @@ import { MetricsService } from '../common/metrics/metrics.service';
 
 const ROUTING_KEYS = {
   ORDER_CREATED: 'order.created',
+  ORDER_CANCELLED: 'order.cancelled',
   INVENTORY_RESERVED: 'inventory.reserved',
   INVENTORY_OUT_OF_STOCK: 'inventory.out_of_stock',
 };
@@ -48,6 +49,7 @@ export class InventoryService implements OnModuleInit {
 
     await this.rabbitMQService.subscribe('inventory-service-queue', {
       [ROUTING_KEYS.ORDER_CREATED]: (event) => this.handleOrderCreated(event),
+      [ROUTING_KEYS.ORDER_CANCELLED]: (event) => this.releaseOnce(event),
     });
   }
 
@@ -187,6 +189,41 @@ export class InventoryService implements OnModuleInit {
       );
     }
     return reservations;
+  }
+
+  /**
+   * Only active reservations are released, in the same statement that closes them. A repeated
+   * order.cancelled finds none left, so the stock comes back once.
+   */
+  private async releaseOnce(event: EventMessage): Promise<void> {
+    this.metricsService.incrementEventsConsumed(ROUTING_KEYS.ORDER_CANCELLED);
+    const { orderId } = event.payload;
+
+    const released = await this.dataSource.transaction(async (tx) => {
+      const { raw } = await tx
+        .createQueryBuilder()
+        .update(Reservation)
+        .set({ status: ReservationStatus.CANCELLED })
+        .where('"orderId" = :orderId AND status = :active', { orderId, active: ReservationStatus.ACTIVE })
+        .returning(['productId', 'quantity'])
+        .execute();
+      const lines: { productId: string; quantity: number }[] = raw;
+      // The same lock order as in reserve().
+      lines.sort((a, b) => a.productId.localeCompare(b.productId));
+      for (const { productId, quantity } of lines) {
+        await tx.decrement(Product, { id: productId }, 'reservedQuantity', quantity);
+      }
+      return lines.length;
+    });
+
+    if (released > 0) {
+      this.logger.info('Stock released', {
+        context: 'InventoryService',
+        orderId,
+        products: released,
+        correlationId: event.correlationId,
+      });
+    }
   }
 
   async findAllProducts(): Promise<Product[]> {

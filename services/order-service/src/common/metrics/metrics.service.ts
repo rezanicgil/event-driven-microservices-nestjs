@@ -6,6 +6,7 @@ export class MetricsService implements OnModuleInit {
   private httpRequestsTotal: client.Counter;
   private httpRequestDuration: client.Histogram;
   private eventsPublishedTotal: client.Counter;
+  private eventsConsumedTotal: client.Counter;
 
   onModuleInit() {
     client.collectDefaultMetrics({ prefix: 'order_service_' });
@@ -28,6 +29,12 @@ export class MetricsService implements OnModuleInit {
       help: 'Total number of events published',
       labelNames: ['event_type'],
     });
+
+    this.eventsConsumedTotal = new client.Counter({
+      name: 'events_consumed_total',
+      help: 'Total number of events consumed',
+      labelNames: ['event_type'],
+    });
   }
 
   incrementHttpRequests(method: string, path: string, status: number) {
@@ -40,6 +47,10 @@ export class MetricsService implements OnModuleInit {
 
   incrementEventsPublished(eventType: string) {
     this.eventsPublishedTotal.inc({ event_type: eventType });
+  }
+
+  incrementEventsConsumed(eventType: string) {
+    this.eventsConsumedTotal.inc({ event_type: eventType });
   }
 
   async getMetrics(): Promise<string> {

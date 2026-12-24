@@ -10,11 +10,6 @@ import { OrderItem } from './order-item.entity';
 
 export enum OrderStatus {
   PENDING = 'PENDING',
-  PAYMENT_PENDING = 'PAYMENT_PENDING',
-  PAYMENT_COMPLETED = 'PAYMENT_COMPLETED',
-  PAYMENT_FAILED = 'PAYMENT_FAILED',
-  INVENTORY_RESERVED = 'INVENTORY_RESERVED',
-  OUT_OF_STOCK = 'OUT_OF_STOCK',
   COMPLETED = 'COMPLETED',
   CANCELLED = 'CANCELLED',
 }
@@ -33,6 +28,14 @@ export class Order {
     default: OrderStatus.PENDING,
   })
   status: OrderStatus;
+
+  /** The answer of the payment service. Null until it arrives. */
+  @Column({ type: 'boolean', nullable: true })
+  paid: boolean | null;
+
+  /** The answer of the stock service. Null until it arrives. */
+  @Column({ type: 'boolean', nullable: true })
+  reserved: boolean | null;
 
   @Column({ type: 'decimal', precision: 10, scale: 2 })
   totalAmount: number;

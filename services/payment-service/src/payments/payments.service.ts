@@ -10,11 +10,14 @@ import { MetricsService } from '../common/metrics/metrics.service';
 
 const ROUTING_KEYS = {
   ORDER_CREATED: 'order.created',
+  ORDER_CANCELLED: 'order.cancelled',
   PAYMENT_COMPLETED: 'payment.completed',
   PAYMENT_FAILED: 'payment.failed',
 };
 
 const CACHE_TTL_SECONDS = 3600;
+/** The simulated card declines anything above this. */
+const CARD_LIMIT = 5_000;
 
 @Injectable()
 export class PaymentsService implements OnModuleInit {
@@ -31,6 +34,7 @@ export class PaymentsService implements OnModuleInit {
   async onModuleInit() {
     await this.rabbitMQService.subscribe('payment-service-queue', {
       [ROUTING_KEYS.ORDER_CREATED]: (event) => this.handleOrderCreated(event),
+      [ROUTING_KEYS.ORDER_CANCELLED]: (event) => this.refundOnce(event),
     });
   }
 
@@ -58,9 +62,9 @@ export class PaymentsService implements OnModuleInit {
   private async payOnce(event: EventMessage): Promise<Payment> {
     const { orderId, totalAmount, currency } = event.payload;
 
-    // Simulated processor, 80% success. A real one would be called with the order ID as its
-    // idempotency key, because it cannot take part in this database's transaction.
-    const isSuccessful = Math.random() > 0.2;
+    // Simulated processor. A real one would be called with the order ID as its idempotency key,
+    // because it cannot take part in this database's transaction.
+    const isSuccessful = Number(totalAmount) <= CARD_LIMIT;
 
     await this.paymentRepository
       .createQueryBuilder()
@@ -84,7 +88,8 @@ export class PaymentsService implements OnModuleInit {
    * between, the repeated order.created publishes the same outcome with the same event ID.
    */
   private async publishOutcome(payment: Payment): Promise<void> {
-    const completed = payment.status === PaymentStatus.COMPLETED;
+    // A refunded payment did complete, so a repeated order.created still gets the first answer.
+    const completed = payment.status !== PaymentStatus.FAILED;
     const eventType = completed ? ROUTING_KEYS.PAYMENT_COMPLETED : ROUTING_KEYS.PAYMENT_FAILED;
 
     await this.rabbitMQService.publish({
@@ -105,14 +110,32 @@ export class PaymentsService implements OnModuleInit {
     this.metricsService.incrementEventsPublished(eventType);
   }
 
-  /** A payment does not change once it is stored, so the cached copy cannot be out of date. */
+  /** A declined or refunded payment has nothing to give back, so only a completed one changes. */
+  private async refundOnce(event: EventMessage): Promise<void> {
+    this.metricsService.incrementEventsConsumed(ROUTING_KEYS.ORDER_CANCELLED);
+    const { orderId } = event.payload;
+    const { affected } = await this.paymentRepository.update(
+      { orderId, status: PaymentStatus.COMPLETED },
+      { status: PaymentStatus.REFUNDED },
+    );
+    if (affected) {
+      this.logger.info('Payment refunded', {
+        context: 'PaymentsService',
+        orderId,
+        correlationId: event.correlationId,
+      });
+    }
+  }
+
+  /** Only a payment that can no longer change is cached. A completed one can still be refunded. */
   async findByOrderId(orderId: string): Promise<Payment | null> {
     const key = `payment:${orderId}`;
     const cached = await this.redisService.getJson<Payment>(key);
     if (cached) return cached;
 
     const payment = await this.paymentRepository.findOneBy({ orderId });
-    if (payment) await this.redisService.setJson(key, payment, CACHE_TTL_SECONDS);
+    const final = payment && payment.status !== PaymentStatus.COMPLETED;
+    if (final) await this.redisService.setJson(key, payment, CACHE_TTL_SECONDS);
     return payment;
   }
 
