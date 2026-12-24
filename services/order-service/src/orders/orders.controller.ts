@@ -4,9 +4,11 @@ import {
   Post,
   Body,
   Param,
+  Headers,
   HttpCode,
   HttpStatus,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -18,8 +20,14 @@ export class OrdersController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body() createOrderDto: CreateOrderDto): Promise<Order> {
-    return this.ordersService.create(createOrderDto);
+  async create(
+    @Body() createOrderDto: CreateOrderDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<Order> {
+    if (idempotencyKey?.length > 255) {
+      throw new BadRequestException('Idempotency-Key is longer than 255 characters');
+    }
+    return this.ordersService.create(createOrderDto, idempotencyKey);
   }
 
   @Get()

@@ -152,6 +152,7 @@ services:
       context: .
       dockerfile: ./services/order-service/Dockerfile
     container_name: order-service
+    restart: unless-stopped
     ports:
       - "3001:3001"
     environment:
@@ -180,6 +181,7 @@ services:
       context: .
       dockerfile: ./services/payment-service/Dockerfile
     container_name: payment-service
+    restart: unless-stopped
     ports:
       - "3002:3002"
     environment:
@@ -208,6 +210,7 @@ services:
       context: .
       dockerfile: ./services/inventory-service/Dockerfile
     container_name: inventory-service
+    restart: unless-stopped
     ports:
       - "3003:3003"
     environment:
@@ -234,6 +237,7 @@ services:
       context: .
       dockerfile: ./services/notification-service/Dockerfile
     container_name: notification-service
+    restart: unless-stopped
     ports:
       - "3004:3004"
     environment:

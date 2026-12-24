@@ -1,6 +1,7 @@
 // Runs against the Compose stack, with its real RabbitMQ and PostgreSQL. No dependencies.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import test, { before } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -46,11 +47,23 @@ async function until(what, read, { timeout = 60_000 } = {}) {
   throw new Error(`Timed out waiting for ${what}`, { cause: last instanceof Error ? last : undefined });
 }
 
-const placeOrder = (productName, quantity = 1) =>
-  request(ORDERS, {
-    userId: 'delivery-test',
-    items: [{ productId: productName, productName, quantity, price: 10 }],
+const orderFor = (productName, quantity = 1) => ({
+  userId: 'delivery-test',
+  items: [{ productId: productName, productName, quantity, price: 10 }],
+});
+
+const placeOrder = (productName, quantity, headers) =>
+  request(ORDERS, orderFor(productName, quantity), 'POST', headers);
+
+const deliver = (payload, properties) =>
+  broker(`/exchanges/%2F/${EXCHANGE}/publish`, {
+    routing_key: 'order.created',
+    payload,
+    payload_encoding: 'string',
+    properties,
   });
+
+const compose = (...command) => execFileSync('docker', ['compose', ...command], { stdio: 'ignore' });
 
 async function outcome(orderId) {
   // Notifications come last in the workflow, so they are read first. Reading all three at
@@ -100,16 +113,7 @@ test('an event delivered six times is processed once', async () => {
     const messages = await broker(`/queues/%2F/${COPY}/get`, { count: 100, ackmode: 'ack_requeue_false', encoding: 'auto' });
     return messages.find(message => JSON.parse(message.payload).payload.orderId === order.id);
   });
-  await Promise.all(
-    Array.from({ length: 5 }, () =>
-      broker(`/exchanges/%2F/${EXCHANGE}/publish`, {
-        routing_key: 'order.created',
-        payload: event.payload,
-        payload_encoding: 'string',
-        properties: event.properties,
-      }),
-    ),
-  );
+  await Promise.all(Array.from({ length: 5 }, () => deliver(event.payload, event.properties)));
 
   // An order placed after the duplicates shows when the queues have moved past them.
   await finished((await placeOrder('Mouse')).id);
@@ -117,6 +121,37 @@ test('an event delivered six times is processed once', async () => {
 
   assert.deepEqual(await outcome(order.id), { payments: 1, reservations: 1, notifications: 2 });
   assert.equal((await product('Keyboard')).reservedQuantity, before.reservedQuantity + 3);
+});
+
+test('six copies that arrive together are processed once', async () => {
+  // Nothing has seen this order yet, so the copies race for the first payment and reservation.
+  const orderId = randomUUID();
+  const eventId = randomUUID();
+  const payload = JSON.stringify({
+    eventId,
+    eventType: 'order.created',
+    timestamp: new Date().toISOString(),
+    correlationId: randomUUID(),
+    payload: { orderId, ...orderFor('Keyboard', 2), totalAmount: 20, currency: 'USD' },
+  });
+  const before = await product('Keyboard');
+
+  await Promise.all(Array.from({ length: 6 }, () => deliver(payload, { message_id: eventId, delivery_mode: 2 })));
+  await finished(orderId);
+  await finished((await placeOrder('Mouse')).id);
+  await sleep(1_000);
+
+  assert.deepEqual(await outcome(orderId), { payments: 1, reservations: 1, notifications: 2 });
+  assert.equal((await product('Keyboard')).reservedQuantity, before.reservedQuantity + 2);
+});
+
+test('a request sent twice with the same Idempotency-Key places one order', async () => {
+  const headers = { 'idempotency-key': randomUUID() };
+  const [first, second] = await Promise.all([placeOrder('Mouse', 1, headers), placeOrder('Mouse', 1, headers)]);
+  assert.equal(second.id, first.id);
+  assert.equal((await placeOrder('Mouse', 1, headers)).id, first.id);
+
+  await assert.rejects(placeOrder('Mouse', 2, headers), /answered 409/);
 });
 
 test('orders racing for the last units never reserve more than the stock', async () => {
@@ -130,13 +165,51 @@ test('orders racing for the last units never reserve more than the stock', async
   assert.equal((await product('Monitor')).reservedQuantity, monitor.quantity);
 });
 
+test('services killed in the middle of the work finish every order once', async () => {
+  const consumers = ['payment-service', 'inventory-service', 'notification-service'];
+  const before = await product('Mouse');
+  const orders = await Promise.all(Array.from({ length: 20 }, () => placeOrder('Mouse')));
+  await sleep(500);
+  compose('kill', ...consumers);
+  compose('start', ...consumers);
+
+  for (const result of await Promise.all(orders.map(order => finished(order.id)))) {
+    assert.deepEqual(result, { payments: 1, reservations: 1, notifications: 2 });
+  }
+  assert.equal((await product('Mouse')).reservedQuantity, before.reservedQuantity + orders.length);
+});
+
+test('an order waits while the payment database is down', async () => {
+  compose('stop', 'payment-db');
+  let order;
+  try {
+    order = await placeOrder('Headphones');
+    await sleep(8_000);
+  } finally {
+    compose('start', 'payment-db');
+  }
+  assert.deepEqual(await finished(order.id), { payments: 1, reservations: 1, notifications: 2 });
+});
+
 test('an order placed while RabbitMQ is down is delivered when it returns', async () => {
-  execFileSync('docker', ['compose', 'stop', 'rabbitmq'], { stdio: 'ignore' });
+  compose('stop', 'rabbitmq');
   let order;
   try {
     order = await placeOrder('Headphones');
   } finally {
-    execFileSync('docker', ['compose', 'start', 'rabbitmq'], { stdio: 'ignore' });
+    compose('start', 'rabbitmq');
+  }
+  assert.deepEqual(await finished(order.id), { payments: 1, reservations: 1, notifications: 2 });
+});
+
+test('the order service starts and takes orders while RabbitMQ is down', async () => {
+  compose('stop', 'rabbitmq');
+  let order;
+  try {
+    compose('restart', 'order-service');
+    order = await until('the order service to take an order', () => placeOrder('Headphones'), { timeout: 30_000 });
+  } finally {
+    compose('start', 'rabbitmq');
   }
   assert.deepEqual(await finished(order.id), { payments: 1, reservations: 1, notifications: 2 });
 });

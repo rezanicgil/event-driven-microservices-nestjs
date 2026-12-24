@@ -128,22 +128,28 @@ export class NotificationsService implements OnModuleInit {
     correlationId: string;
     triggeredByEvent: string;
   }): Promise<void> {
-    const inserted = await this.notificationRepository
-      .createQueryBuilder()
-      .insert()
-      .values({ ...data, status: NotificationStatus.SENT })
-      .orIgnore()
-      .returning('id')
-      .execute();
-    if (inserted.raw.length === 0) return;
+    // The row is committed only after the message has gone out. A crash in between removes the
+    // row, and the repeated event sends the message again.
+    await this.notificationRepository.manager.transaction(async (tx) => {
+      const inserted = await tx
+        .createQueryBuilder()
+        .insert()
+        .into(Notification)
+        .values({ ...data, status: NotificationStatus.SENT })
+        .orIgnore()
+        .returning('id')
+        .execute();
+      if (inserted.raw.length === 0) return;
 
-    // Simulated. A real email or SMS provider would need the event ID as its idempotency key.
-    this.metricsService.incrementNotificationsSent(data.type, data.template);
-    this.logger.info('Notification sent (simulated)', {
-      context: 'NotificationsService',
-      notificationId: inserted.raw[0].id,
-      template: data.template,
-      correlationId: data.correlationId,
+      // Simulated. A real provider would get the event ID as its idempotency key, because a
+      // crash after sending and before the commit sends the same message twice.
+      this.metricsService.incrementNotificationsSent(data.type, data.template);
+      this.logger.info('Notification sent (simulated)', {
+        context: 'NotificationsService',
+        notificationId: inserted.raw[0].id,
+        template: data.template,
+        correlationId: data.correlationId,
+      });
     });
   }
 
