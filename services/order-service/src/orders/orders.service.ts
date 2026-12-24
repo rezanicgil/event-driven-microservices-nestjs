@@ -1,12 +1,14 @@
-import { Injectable, Inject } from '@nestjs/common';
+import { ConflictException, Injectable, Inject } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
+import { createHash } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { Order, OrderStatus } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { CreateOrderDto } from './dto/create-order.dto';
+import { IdempotencyKey } from './entities/idempotency-key.entity';
 import { OutboxEvent } from './entities/outbox-event.entity';
 import { EventMessage } from '../common/rabbitmq/rabbitmq.service';
 
@@ -24,7 +26,7 @@ export class OrdersService {
     private readonly dataSource: DataSource,
   ) {}
 
-  async create(createOrderDto: CreateOrderDto): Promise<Order> {
+  async create(createOrderDto: CreateOrderDto, idempotencyKey?: string): Promise<Order> {
     const correlationId = uuidv4();
 
     this.logger.info('Creating new order', {
@@ -56,7 +58,11 @@ export class OrdersService {
     // Both rows are saved or neither is. OutboxRelay sends the event afterwards, so an order
     // is accepted even while RabbitMQ is down.
     const savedOrder = await this.dataSource.transaction(async (tx) => {
+      const earlier = idempotencyKey && (await this.claimKey(tx, idempotencyKey, createOrderDto));
+      if (earlier) return earlier;
+
       const saved = await tx.save(order);
+      if (idempotencyKey) await tx.update(IdempotencyKey, idempotencyKey, { orderId: saved.id });
       const message: EventMessage = {
         eventId: uuidv4(),
         eventType: ROUTING_KEY_ORDER_CREATED,
@@ -79,13 +85,34 @@ export class OrdersService {
       return saved;
     });
 
-    this.logger.info('Order created', {
+    this.logger.info('Order stored', {
       context: 'OrdersService',
       orderId: savedOrder.id,
       correlationId,
     });
 
     return savedOrder;
+  }
+
+  /** Returns the order this key already placed, or null when the key is new. */
+  private async claimKey(tx: EntityManager, key: string, request: CreateOrderDto): Promise<Order | null> {
+    const requestHash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+    // A second request waits here for the first one, inserts nothing and reads its order.
+    const claim = await tx
+      .createQueryBuilder()
+      .insert()
+      .into(IdempotencyKey)
+      .values({ key, requestHash })
+      .orIgnore()
+      .returning('key')
+      .execute();
+    if (claim.raw.length > 0) return null;
+
+    const first = await tx.findOneByOrFail(IdempotencyKey, { key });
+    if (first.requestHash !== requestHash) {
+      throw new ConflictException('This Idempotency-Key was used for a different order');
+    }
+    return tx.findOneOrFail(Order, { where: { id: first.orderId }, relations: ['items'] });
   }
 
   async findAll(): Promise<Order[]> {

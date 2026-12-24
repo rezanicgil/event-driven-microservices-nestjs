@@ -7,6 +7,10 @@ const EXCHANGE = 'microservices.events';
 const DEAD_LETTER_EXCHANGE = 'microservices.dead-letter';
 const DEAD_LETTER_QUEUE = 'dead-letter-queue';
 const RECONNECT_DELAY_MS = 2_000;
+const RETRY_DELAY_MS = 5_000;
+/** Five minutes of retries, long enough for a database to restart. */
+const MAX_RETRIES = 60;
+const RETRIES_HEADER = 'x-retries';
 
 /**
  * Every service declares every queue. An event published before a consumer has started
@@ -45,8 +49,14 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
 
   constructor(@Inject(WINSTON_MODULE_PROVIDER) private readonly logger: Logger) {}
 
+  /** The service also starts while the broker is down, and connects when it returns. */
   async onModuleInit() {
-    await this.connect();
+    try {
+      await this.connect();
+    } catch (error) {
+      this.logFailure('Could not connect to RabbitMQ', error);
+      this.reconnectLater();
+    }
   }
 
   async onModuleDestroy() {
@@ -105,6 +115,14 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
 
     for (const [queue, routingKeys] of Object.entries(QUEUES)) {
       await channel.assertQueue(queue, { durable: true, deadLetterExchange: DEAD_LETTER_EXCHANGE });
+      // Nothing reads this queue. A message waits here until it expires, then the broker
+      // moves it back to the service's own queue.
+      await channel.assertQueue(`${queue}.retry`, {
+        durable: true,
+        messageTtl: RETRY_DELAY_MS,
+        deadLetterExchange: '',
+        deadLetterRoutingKey: queue,
+      });
       for (const routingKey of routingKeys) {
         await channel.bindQueue(queue, EXCHANGE, routingKey);
       }
@@ -148,15 +166,46 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
     await channel.consume(queue, async (message) => {
       if (!message) return;
       try {
-        await handlers[message.fields.routingKey](JSON.parse(message.content.toString()));
-        // After a lost connection the broker delivers the message again on the new channel.
-        if (this.channel === channel) channel.ack(message);
+        const event: EventMessage = JSON.parse(message.content.toString());
+        await handlers[event.eventType](event);
       } catch (error) {
-        this.logFailure(`Could not process ${message.fields.routingKey}`, error);
-        // One more attempt, then the message waits in the dead-letter queue.
-        if (this.channel === channel) channel.nack(message, false, !message.fields.redelivered);
+        this.logFailure(`Could not process message ${message.properties.messageId}`, error);
+        this.retryLater(channel, queue, message);
+        return;
       }
+      this.settle(channel, () => channel.ack(message));
     });
+  }
+
+  /** Moves a failed message to the retry queue, and after the last retry to the dead-letter queue. */
+  private retryLater(channel: amqplib.ConfirmChannel, queue: string, message: amqplib.ConsumeMessage) {
+    const { messageId, contentType, headers } = message.properties;
+    const retries = Number(headers?.[RETRIES_HEADER] ?? 0);
+
+    this.settle(channel, () => {
+      if (retries >= MAX_RETRIES) {
+        channel.nack(message, false, false);
+        return;
+      }
+      channel.sendToQueue(
+        `${queue}.retry`,
+        message.content,
+        { messageId, contentType, persistent: true, headers: { [RETRIES_HEADER]: retries + 1 } },
+        // The original is acknowledged only after the broker holds the copy.
+        (error) =>
+          this.settle(channel, () => (error ? channel.nack(message) : channel.ack(message))),
+      );
+    });
+  }
+
+  /** On a lost connection there is nothing to settle: the broker delivers the message again. */
+  private settle(channel: amqplib.ConfirmChannel, action: () => void) {
+    if (this.channel !== channel) return;
+    try {
+      action();
+    } catch (error) {
+      this.logFailure('Could not settle a message', error);
+    }
   }
 
   private logFailure(message: string, error: unknown) {
