@@ -99,6 +99,10 @@ If a service reports `PRECONDITION_FAILED` for a queue, the broker still has que
 
 Every service has Prometheus metrics at `/metrics`. The Compose file also starts Prometheus on port 9090, Grafana on port 3000 with a dashboard for the four services, and the RabbitMQ screen on port 15672. The user names and passwords are in [docker-compose.yml](docker-compose.yml) and are for local use only.
 
+## AI tools
+
+I used AI coding assistants for the delivery tests and for the fixes those tests led to.
+
 ## License
 
 [MIT](LICENSE)

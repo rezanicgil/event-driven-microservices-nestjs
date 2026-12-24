@@ -8,9 +8,6 @@ COPY ./services/order-service/package*.json ./
 # Install dependencies
 RUN npm install
 
-# Copy shared events first
-COPY ./shared ./shared
-
 # Copy source code
 COPY ./services/order-service/. .
 
@@ -21,4 +18,4 @@ RUN rm -rf dist && npm run build
 EXPOSE 3001
 
 # Start the application
-CMD ["node", "dist/src/main"]
+CMD ["node", "dist/main"]
