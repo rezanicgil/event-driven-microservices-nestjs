@@ -1,0 +1,21 @@
+{
+  "name": "order-workflow",
+  "private": true,
+  "workspaces": [
+    "common",
+    "services/*"
+  ],
+  "scripts": {
+    "build": "tsc --build services/order-service services/payment-service services/inventory-service services/notification-service",
+    "test": "node --test tests/delivery.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/amqplib": "^0.10.4",
+    "@types/express": "^4.17.17",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

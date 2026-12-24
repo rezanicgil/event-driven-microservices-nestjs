@@ -65,6 +65,8 @@ Payment and stock work on the same order at the same time. Each one announces it
 - TypeORM creates the tables at startup. A production system would use migrations.
 - I have not measured throughput.
 
+The code that all four services need is in [common](common): the RabbitMQ client, the queue list, metrics, logging and startup. The services themselves hold only their own rules. That means a change to the shared package rebuilds all four, which is fine while they live in one repository.
+
 A smaller version of the same idea is in [examples/transactional-outbox](examples/transactional-outbox): one file without NestJS, with tests for a failed event insert and a lost acknowledgement.
 
 ## Run it

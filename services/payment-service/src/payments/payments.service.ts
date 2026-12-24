@@ -4,9 +4,8 @@ import { Repository } from 'typeorm';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
 import { Payment, PaymentStatus } from './entities/payment.entity';
-import { EventMessage, RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
-import { RedisService } from '../common/redis/redis.service';
-import { MetricsService } from '../common/metrics/metrics.service';
+import { EventMessage, MetricsService, RabbitMQService } from '@order-workflow/common';
+import { RedisService } from '../redis/redis.service';
 
 const ROUTING_KEYS = {
   ORDER_CREATED: 'order.created',

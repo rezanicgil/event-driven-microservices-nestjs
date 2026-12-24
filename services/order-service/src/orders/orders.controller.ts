@@ -24,7 +24,7 @@ export class OrdersController {
     @Body() createOrderDto: CreateOrderDto,
     @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<Order> {
-    if (idempotencyKey?.length > 255) {
+    if (idempotencyKey && idempotencyKey.length > 255) {
       throw new BadRequestException('Idempotency-Key is longer than 255 characters');
     }
     return this.ordersService.create(createOrderDto, idempotencyKey);

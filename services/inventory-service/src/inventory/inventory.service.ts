@@ -7,8 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { Product } from './entities/product.entity';
 import { Reservation, ReservationStatus } from './entities/reservation.entity';
 import { StockDecision } from './entities/stock-decision.entity';
-import { EventMessage, RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
-import { MetricsService } from '../common/metrics/metrics.service';
+import { EventMessage, MetricsService, RabbitMQService } from '@order-workflow/common';
 
 const ROUTING_KEYS = {
   ORDER_CREATED: 'order.created',
@@ -142,7 +141,7 @@ export class InventoryService implements OnModuleInit {
     event: EventMessage,
     items: OrderedItem[],
   ): Promise<Reservation[]> {
-    const lines = [];
+    const lines: { product: Product; quantity: number }[] = [];
     for (const item of items) {
       const product = await tx.findOne(Product, {
         where: [{ name: item.productName }, { sku: item.productId }],
@@ -230,7 +229,7 @@ export class InventoryService implements OnModuleInit {
     return this.productRepository.find();
   }
 
-  async findProduct(id: string): Promise<Product> {
+  async findProduct(id: string): Promise<Product | null> {
     return this.productRepository.findOne({ where: { id } });
   }
 

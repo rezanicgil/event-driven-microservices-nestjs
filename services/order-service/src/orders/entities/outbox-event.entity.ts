@@ -1,5 +1,5 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryColumn } from 'typeorm';
-import { EventMessage } from '../../common/rabbitmq/rabbitmq.service';
+import { EventMessage } from '@order-workflow/common';
 
 /** An event that was saved together with its order and still has to reach RabbitMQ. */
 @Entity('outbox_events')

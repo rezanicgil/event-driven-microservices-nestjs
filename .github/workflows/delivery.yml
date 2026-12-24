@@ -3,9 +3,9 @@ name: Delivery tests
 on:
   push:
     branches: [main]
-    paths: ['services/**', 'tests/**', 'docker-compose.yml', '.github/workflows/delivery.yml']
+    paths: ['common/**', 'services/**', 'tests/**', 'package*.json', 'tsconfig.base.json', '.dockerignore', 'docker-compose.yml', '.github/workflows/delivery.yml']
   pull_request:
-    paths: ['services/**', 'tests/**', 'docker-compose.yml', '.github/workflows/delivery.yml']
+    paths: ['common/**', 'services/**', 'tests/**', 'package*.json', 'tsconfig.base.json', '.dockerignore', 'docker-compose.yml', '.github/workflows/delivery.yml']
   workflow_dispatch:
 
 permissions:
