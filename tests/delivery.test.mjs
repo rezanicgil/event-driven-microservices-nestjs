@@ -53,10 +53,12 @@ const placeOrder = (productName, quantity = 1) =>
   });
 
 async function outcome(orderId) {
-  const [payments, reservations, notifications] = await Promise.all([
+  // Notifications come last in the workflow, so they are read first. Reading all three at
+  // once can pair a new notification with the payment or stock from just before it.
+  const notifications = await request(`${NOTIFICATIONS}/order/${orderId}`);
+  const [payments, reservations] = await Promise.all([
     request(PAYMENTS),
     request(`${INVENTORY}/reservations/order/${orderId}`),
-    request(`${NOTIFICATIONS}/order/${orderId}`),
   ]);
   return {
     payments: payments.filter(payment => payment.orderId === orderId).length,
