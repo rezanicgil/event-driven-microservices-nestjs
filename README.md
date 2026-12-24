@@ -12,22 +12,26 @@ The interesting part is what happens when something goes wrong. [The tests](test
 | The payment database is down for eight seconds | The order waits and is paid once |
 | Three services are killed while they process 20 orders | Every order finishes once |
 | A client sends the same request twice with one `Idempotency-Key` | One order |
+| The payment is declined after the stock was reserved | The order is cancelled and the stock comes back, once, even if the cancellation is delivered six times |
+| The payment goes through but the product is sold out | The order is cancelled and the payment is refunded |
 
-The first version failed most of these. One order had six payments, 60 monitors were reserved out of 50, and an order was left without a payment after a short database outage. The two pull requests show each failing test next to its fix: [repeated messages](https://github.com/rezanicgil/event-driven-microservices-nestjs/pull/1), [outages and repeated requests](https://github.com/rezanicgil/event-driven-microservices-nestjs/pull/2).
+The first version failed most of these. One order had six payments, 60 monitors were reserved out of 50, and an order was left without a payment after a short database outage. Three pull requests show each failing test next to its fix: [repeated messages](https://github.com/rezanicgil/event-driven-microservices-nestjs/pull/1), [outages and repeated requests](https://github.com/rezanicgil/event-driven-microservices-nestjs/pull/2), [cancelled orders](https://github.com/rezanicgil/event-driven-microservices-nestjs/pull/4).
 
 [The project on my site](https://www.rezan.dev/project/event-driven-order-workflow) · [One order, two event deliveries](https://www.rezan.dev/blog/one-order-two-event-deliveries)
 
 ```mermaid
 flowchart LR
   C[Client] -->|HTTP| O[Order]
-  O -->|order.created| B{{RabbitMQ}}
+  O -->|order.created, order.cancelled| B{{RabbitMQ}}
   B --> P[Payment]
   B --> S[Stock]
   P -->|payment.*| N[Notification]
   S -->|inventory.*| N
+  P -->|payment.*| O
+  S -->|inventory.*| O
 ```
 
-Payment and stock work on the same order independently. Each one announces its result through RabbitMQ, and the notification service records it.
+Payment and stock work on the same order at the same time. Each one announces its result through RabbitMQ. The notification service records it, and the order service waits for both before it decides.
 
 ## How it works
 
@@ -43,17 +47,20 @@ Payment and stock work on the same order independently. Each one announces its r
 
 **Only the order service needs an outbox.** Payment and stock acknowledge `order.created` after the broker has confirmed their own result. If they stop before that, RabbitMQ delivers `order.created` again and they publish the stored result. An HTTP request has nobody to deliver it again, so the order service has to save the event itself.
 
+**A failed order is undone, not left half done.** There is no transaction across four databases, so each step has a step that takes it back. The [order service](services/order-service/src/orders/orders.service.ts) records both answers under a row lock. If both are yes, the order is `COMPLETED`. If one is no, it becomes `CANCELLED` and `order.cancelled` is saved in the same transaction. Stock then releases its reservation, and payment refunds what it took. Both change only rows that are still open, so a repeated cancellation does nothing.
+
 **Checking and reserving stock is one statement.** Reading the stock first and writing it later lets two orders take the last unit. The `UPDATE` has the check in its `WHERE`, and an order with several products reserves all of them or none.
 
 **A failed message is tried again every five seconds, for five minutes.** It waits in a retry queue, so it does not block the others. After that it goes to `dead-letter-queue`. Services reconnect by themselves when RabbitMQ returns.
 
 ## Limits
 
-- The payment processor and the notifications are simulated. A payment fails one time in five. A real processor would need the order ID as its idempotency key.
+- The payment processor and the notifications are simulated. The card declines any order above 5,000. A real processor would need the order ID as its idempotency key, for the payment and for the refund.
 - A notification can go out twice if the service stops after sending it and before saving that it did. A real provider would need the event ID as its idempotency key.
 - Nothing reads `dead-letter-queue`. After an outage longer than five minutes, someone has to move the messages back.
 - A request without an `Idempotency-Key` that is sent twice places two orders.
-- Payment and stock do not wait for each other. Nothing releases the stock when the payment fails, and the order's own status stays `PENDING`.
+- If an answer ends up in `dead-letter-queue`, its order stays `PENDING` until the message is moved back. There is no timeout.
+- A customer is told about the payment and the stock, but gets no separate message about a refund.
 - The order API trusts the prices in the request.
 - TypeORM creates the tables at startup. A production system would use migrations.
 - I have not measured throughput.
@@ -91,9 +98,9 @@ If a service reports `PRECONDITION_FAILED` for a queue, the broker still has que
 
 | Event | From | To |
 | --- | --- | --- |
-| `order.created` | Order | Payment, stock |
-| `payment.completed`, `payment.failed` | Payment | Notification |
-| `inventory.reserved`, `inventory.out_of_stock` | Stock | Notification |
+| `order.created`, `order.cancelled` | Order | Payment, stock |
+| `payment.completed`, `payment.failed` | Payment | Order, notification |
+| `inventory.reserved`, `inventory.out_of_stock` | Stock | Order, notification |
 
 ## Monitoring
 

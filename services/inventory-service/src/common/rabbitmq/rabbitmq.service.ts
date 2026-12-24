@@ -17,8 +17,14 @@ const RETRIES_HEADER = 'x-retries';
  * waits in that consumer's queue instead of being dropped by the exchange.
  */
 const QUEUES = {
-  'payment-service-queue': ['order.created'],
-  'inventory-service-queue': ['order.created'],
+  'order-service-queue': [
+    'payment.completed',
+    'payment.failed',
+    'inventory.reserved',
+    'inventory.out_of_stock',
+  ],
+  'payment-service-queue': ['order.created', 'order.cancelled'],
+  'inventory-service-queue': ['order.created', 'order.cancelled'],
   'notification-service-queue': [
     'payment.completed',
     'payment.failed',
