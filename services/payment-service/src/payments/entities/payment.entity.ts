@@ -39,8 +39,8 @@ export class Payment {
   @Column({ default: 'card' })
   method: string;
 
-  @Column({ nullable: true })
-  errorMessage: string;
+  @Column({ type: 'varchar', nullable: true })
+  errorMessage: string | null;
 
   @Column()
   correlationId: string;

@@ -4,8 +4,7 @@ import { Repository } from 'typeorm';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
 import { Notification, NotificationType, NotificationStatus } from './entities/notification.entity';
-import { EventMessage, RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
-import { MetricsService } from '../common/metrics/metrics.service';
+import { EventMessage, MetricsService, RabbitMQService } from '@order-workflow/common';
 
 const ROUTING_KEYS = {
   PAYMENT_COMPLETED: 'payment.completed',

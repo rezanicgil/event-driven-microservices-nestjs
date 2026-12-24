@@ -13,7 +13,7 @@ const MAX_RETRIES = 60;
 const RETRIES_HEADER = 'x-retries';
 
 /**
- * Every service declares every queue. An event published before a consumer has started
+ * Every service declares every queue. This list is in the shared package, so they cannot disagree. An event published before a consumer has started
  * waits in that consumer's queue instead of being dropped by the exchange.
  */
 const QUEUES = {
@@ -43,14 +43,15 @@ export interface EventMessage {
 }
 
 type Handlers = Record<string, (event: EventMessage) => Promise<void>>;
+type Subscription = { queue: keyof typeof QUEUES; handlers: Handlers };
 
 @Injectable()
 export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
   private connection: Awaited<ReturnType<typeof amqplib.connect>>;
   /** Null while the broker cannot be reached. */
   private channel: amqplib.ConfirmChannel | null = null;
-  private subscription: { queue: keyof typeof QUEUES; handlers: Handlers } | null = null;
-  private reconnectTimer: NodeJS.Timeout | null = null;
+  private subscription: Subscription | null = null;
+  private reconnectTimer: NodeJS.Timeout | undefined;
   private stopping = false;
 
   constructor(@Inject(WINSTON_MODULE_PROVIDER) private readonly logger: Logger) {}
@@ -90,7 +91,7 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
 
       this.connection = connection;
       this.channel = channel;
-      if (this.subscription) await this.consume(channel);
+      if (this.subscription) await this.consume(channel, this.subscription);
     } catch (error) {
       await connection.close().catch(() => undefined);
       throw error;
@@ -103,7 +104,7 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
     if (this.stopping || this.reconnectTimer) return;
 
     this.reconnectTimer = setTimeout(async () => {
-      this.reconnectTimer = null;
+      this.reconnectTimer = undefined;
       try {
         await this.connect();
       } catch (error) {
@@ -163,12 +164,10 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
 
   async subscribe(queue: keyof typeof QUEUES, handlers: Handlers): Promise<void> {
     this.subscription = { queue, handlers };
-    if (this.channel) await this.consume(this.channel);
+    if (this.channel) await this.consume(this.channel, this.subscription);
   }
 
-  private async consume(channel: amqplib.ConfirmChannel) {
-    const { queue, handlers } = this.subscription;
-
+  private async consume(channel: amqplib.ConfirmChannel, { queue, handlers }: Subscription) {
     await channel.consume(queue, async (message) => {
       if (!message) return;
       try {

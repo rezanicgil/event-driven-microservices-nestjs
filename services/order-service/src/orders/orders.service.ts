@@ -3,15 +3,13 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
-import { createHash } from 'node:crypto';
-import { v4 as uuidv4 } from 'uuid';
+import { createHash, randomUUID } from 'node:crypto';
 import { Order, OrderStatus } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { IdempotencyKey } from './entities/idempotency-key.entity';
 import { OutboxEvent } from './entities/outbox-event.entity';
-import { EventMessage, RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
-import { MetricsService } from '../common/metrics/metrics.service';
+import { EventMessage, MetricsService, RabbitMQService } from '@order-workflow/common';
 
 const ROUTING_KEYS = {
   ORDER_CREATED: 'order.created',
@@ -46,7 +44,7 @@ export class OrdersService implements OnModuleInit {
   }
 
   async create(createOrderDto: CreateOrderDto, idempotencyKey?: string): Promise<Order> {
-    const correlationId = uuidv4();
+    const correlationId = randomUUID();
 
     this.logger.info('Creating new order', {
       context: 'OrdersService',
@@ -83,7 +81,7 @@ export class OrdersService implements OnModuleInit {
       const saved = await tx.save(order);
       if (idempotencyKey) await tx.update(IdempotencyKey, idempotencyKey, { orderId: saved.id });
       const message: EventMessage = {
-        eventId: uuidv4(),
+        eventId: randomUUID(),
         eventType: ROUTING_KEYS.ORDER_CREATED,
         timestamp: new Date().toISOString(),
         correlationId,
@@ -163,7 +161,7 @@ export class OrdersService implements OnModuleInit {
 
       if (next === OrderStatus.CANCELLED) {
         const message: EventMessage = {
-          eventId: uuidv4(),
+          eventId: randomUUID(),
           eventType: ROUTING_KEYS.ORDER_CANCELLED,
           timestamp: new Date().toISOString(),
           correlationId: event.correlationId,
@@ -187,7 +185,7 @@ export class OrdersService implements OnModuleInit {
     return this.orderRepository.find({ relations: ['items'] });
   }
 
-  async findOne(id: string): Promise<Order> {
+  async findOne(id: string): Promise<Order | null> {
     return this.orderRepository.findOne({
       where: { id },
       relations: ['items'],

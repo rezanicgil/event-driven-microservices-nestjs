@@ -2,8 +2,7 @@ import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { DataSource, IsNull } from 'typeorm';
 import { Logger } from 'winston';
-import { MetricsService } from '../common/metrics/metrics.service';
-import { RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
+import { MetricsService, RabbitMQService } from '@order-workflow/common';
 import { OutboxEvent } from './entities/outbox-event.entity';
 
 const INTERVAL_MS = 500;
@@ -51,7 +50,7 @@ export class OutboxRelay implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       // The rows stay pending. If the broker had already taken some of them, they are sent again
       // with the same event ID and the consumers skip them.
-      this.logger.warn('Outbox events are still pending', { context: 'OutboxRelay', error: error.message });
+      this.logger.warn('Outbox events are still pending', { context: 'OutboxRelay', error: error instanceof Error ? error.message : String(error) });
     } finally {
       this.running = false;
     }

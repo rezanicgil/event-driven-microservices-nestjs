@@ -1,4 +1,4 @@
-import { Controller, Get, Param } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param } from '@nestjs/common';
 import { InventoryService } from './inventory.service';
 import { Product } from './entities/product.entity';
 import { Reservation } from './entities/reservation.entity';
@@ -14,7 +14,9 @@ export class InventoryController {
 
   @Get('products/:id')
   async findProduct(@Param('id') id: string): Promise<Product> {
-    return this.inventoryService.findProduct(id);
+    const product = await this.inventoryService.findProduct(id);
+    if (!product) throw new NotFoundException(`Product with ID ${id} not found`);
+    return product;
   }
 
   @Get('reservations/order/:orderId')
