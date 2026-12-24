@@ -13,8 +13,8 @@ const MAX_RETRIES = 60;
 const RETRIES_HEADER = 'x-retries';
 
 /**
- * Every service declares every queue. This list is in the shared package, so they cannot disagree. An event published before a consumer has started
- * waits in that consumer's queue instead of being dropped by the exchange.
+ * Every service declares every queue. An event published before a consumer has started waits in
+ * that consumer's queue instead of being dropped by the exchange.
  */
 const QUEUES = {
   'order-service-queue': [
