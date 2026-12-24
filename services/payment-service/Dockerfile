@@ -13,4 +13,4 @@ RUN rm -rf dist && npm run build
 
 EXPOSE 3002
 
-CMD ["node", "dist/src/main"]
+CMD ["node", "dist/main"]
